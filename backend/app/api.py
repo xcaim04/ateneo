@@ -21,6 +21,7 @@ from fastapi import (
     status,
 )
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app import citations, corpus, exam_pdf, exams, generation, query
@@ -30,6 +31,7 @@ from app.auth import (
     authenticate,
     client_ip,
     create_session,
+    create_user,
     current_token,
     current_user,
     login_limiter,
@@ -80,6 +82,7 @@ from app.schemas import (
     Offset,
     PageOut,
     QueryRequest,
+    RegisterRequest,
     TokenResponse,
     TurnOut,
     TurnRequest,
@@ -143,6 +146,41 @@ def login(body: LoginRequest, request: Request, db: Annotated[Session, Depends(g
         # Mismo mensaje para correo inexistente, contraseña errónea o usuario inactivo.
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Correo o contraseña incorrectos.")
     login_limiter.succeed(body.email, ip)
+    return TokenResponse(
+        access_token=create_session(db, user),
+        expires_in=int(TOKEN_TTL.total_seconds()),
+        user=UserOut.model_validate(user, from_attributes=True),
+    )
+
+
+@public.post(
+    "/auth/register",
+    response_model=TokenResponse,
+    status_code=201,
+    responses={409: {"model": ErrorResponse}, 429: {"model": ErrorResponse}},
+    tags=["auth"],
+)
+def register(body: RegisterRequest, request: Request, db: Annotated[Session, Depends(get_db)]):
+    """Alta como estudiante con sesión; `teacher` deja pendiente la solicitud de profesor."""
+    ip = client_ip(request)
+    wait = login_limiter.retry_after(body.email, ip)
+    if wait:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Demasiados intentos. Vuelva a intentarlo en {math.ceil(wait / 60)} min.",
+            headers={"Retry-After": str(wait)},
+        )
+    try:
+        user = create_user(db, body.email, body.full_name, body.password, Role.STUDENT)
+    except IntegrityError as error:
+        db.rollback()
+        login_limiter.fail(body.email, ip)  # frena el sondeo de correos registrados
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Ya existe una cuenta con ese correo."
+        ) from error
+    if body.role == Role.TEACHER:
+        user.teacher_requested = True
+        db.commit()
     return TokenResponse(
         access_token=create_session(db, user),
         expires_in=int(TOKEN_TTL.total_seconds()),

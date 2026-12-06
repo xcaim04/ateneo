@@ -21,6 +21,7 @@ export interface AdminUser {
   full_name: string
   role: Role
   is_active: boolean
+  teacher_requested: boolean
   created_at: string
   active_sessions: number
 }

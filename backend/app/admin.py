@@ -159,7 +159,7 @@ def users_query():
 
 
 def user_out(user: User, active_sessions: int) -> AdminUserOut:
-    fields = ("id", "email", "full_name", "role", "is_active", "created_at")
+    fields = ("id", "email", "full_name", "role", "is_active", "teacher_requested", "created_at")
     return AdminUserOut(
         **{field: getattr(user, field) for field in fields}, active_sessions=active_sessions
     )
@@ -232,6 +232,8 @@ def update_account(user_id: Id, body: AdminUserUpdate, admin: Admin, db: Db) -> 
         guard_last_admin(db, user.id)
     for field, value in changes.items():
         setattr(user, field, value)
+    if "role" in changes:
+        user.teacher_requested = False  # el admin resolvió la solicitud
     if changes.get("is_active") is False:
         revoke_all(db, user)
     db.commit()

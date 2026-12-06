@@ -7,7 +7,7 @@ Laura y Ray revisan el contrato antes de integrar RAG y frontend. Un cambio inco
 ## Convenciones
 
 - Prefijo `/api/v1`, JSON UTF-8 salvo la subida de PDFs (`multipart/form-data`). Identificadores y valores enumerados en inglés; textos para el usuario en español.
-- Autenticación: token `Authorization: Bearer <token>` obtenido en `POST /auth/login`. Todas las rutas salvo login y salud lo exigen. Ver [Autenticación](#autenticación-cu-00-at-08).
+- Autenticación: token `Authorization: Bearer <token>` obtenido en `POST /auth/login`. Todas las rutas salvo login, registro y salud lo exigen. Ver [Autenticación](#autenticación-cu-00-at-08).
 - Fechas ISO 8601 con zona horaria. Las listas devuelven un array JSON; el historial pagina con `limit` (1–100, 20 por defecto) y `offset`.
 - Año: entero de 1 a 4. Asignatura y tema: texto de 1 a 200 caracteres. Preguntas: hasta 1.000 caracteres, igual que el índice de muestra.
 
@@ -38,7 +38,8 @@ Cada usuario tiene un único rol. Sin sesión válida: 401. Sin permiso: 403. Re
 - Tras `ATENEO_LOGIN_MAX_ATTEMPTS` fallos (5) para un correo, o `ATENEO_LOGIN_IP_MAX_ATTEMPTS` (50) desde una IP, en una ventana fija de `ATENEO_LOGIN_WINDOW_SECONDS` (900 s), el login responde 429 `too_many_requests` con `Retry-After` hasta que acabe la ventana, aunque la contraseña sea correcta. Cuentan también los correos inexistentes. Un login correcto pone a cero el contador de la cuenta, no el de la IP. La IP del cliente se obtiene como se explica en el [despliegue](deployment.md#límite-de-intentos-de-login).
 - `POST /auth/logout` borra la sesión. Un token expirado, revocado o de un usuario inactivo recibe 401 con `WWW-Authenticate: Bearer`.
 - Contraseñas con scrypt de la biblioteca estándar (sal aleatoria, parámetros guardados en el hash) y comparación en tiempo constante.
-- No hay registro público. Alta de usuarios desde `backend/` con `DATABASE_URL` definida; la contraseña se pide por consola:
+- `POST /auth/register` con `email`, `full_name`, `password` (mínimo 8) y `role` (`student` o `teacher`; `admin` da 422) crea la cuenta y devuelve 201 `TokenResponse`, igual que el login. La cuenta se crea siempre como estudiante: elegir `teacher` solo marca `teacher_requested` (visible en `UserOut` y en `/admin/users`), sin permisos de profesor, hasta que un administrador le cambia el rol; cualquier cambio de rol borra la marca. Correo ya registrado: 409, que además cuenta como fallo en el límite de intentos de login. Solo un administrador crea otros administradores o cambia roles (`/admin/users`).
+- Alta de usuarios también desde `backend/` con `DATABASE_URL` definida; la contraseña se pide por consola:
 
   ```powershell
   uv run python -m app.auth create-user admin@upr.edu.cu --name "Nombre Apellido" --role admin
@@ -53,6 +54,7 @@ Cada usuario tiene un único rol. Sin sesión válida: 401. Sin permiso: 403. Re
 | Método y ruta | CU | Tarea | Roles | Resultado |
 |---|---|---|---|---|
 | `POST /auth/login` | CU-00 | AT-08 | Público | `TokenResponse` (token y usuario) |
+| `POST /auth/register` | CU-00 | AT-08 | Público | 201 `TokenResponse` |
 | `POST /auth/logout` | CU-00 | AT-08 | Todos | 204 |
 | `GET /auth/me` | CU-00 | AT-08 | Todos | `UserOut` |
 | `POST /queries` | CU-01, CU-05 | AT-09, AT-12 | Estudiante, Profesor | 201 `AnswerOut` |

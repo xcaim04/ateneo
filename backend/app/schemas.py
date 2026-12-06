@@ -58,6 +58,7 @@ class UserOut(Contract):
     email: str
     full_name: str
     role: Role
+    teacher_requested: bool = False
 
 
 class TokenResponse(Contract):
@@ -323,6 +324,7 @@ class AdminUserOut(Contract):
     full_name: str
     role: Role
     is_active: bool
+    teacher_requested: bool
     created_at: datetime
     active_sessions: int
 
@@ -331,6 +333,15 @@ class AdminUserCreate(Contract):
     email: Annotated[str, Field(max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
     full_name: Name
     role: Role
+    password: Password
+
+
+class RegisterRequest(Contract):
+    """Alta pública. `teacher` crea un estudiante con solicitud de profesor pendiente."""
+
+    email: Annotated[str, Field(max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
+    full_name: Name
+    role: Literal[Role.STUDENT, Role.TEACHER]
     password: Password
 
 

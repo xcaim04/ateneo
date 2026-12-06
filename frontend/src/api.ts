@@ -13,6 +13,7 @@ export interface User {
   email: string
   full_name: string
   role: Role
+  teacher_requested?: boolean
 }
 
 export interface TokenResponse {

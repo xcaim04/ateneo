@@ -155,7 +155,10 @@ export function Cuentas() {
                   <tr key={user.id}>
                     <th scope="row">{user.full_name}</th>
                     <td>{user.email}</td>
-                    <td><span className="badge role">{roleLabels[user.role]}</span></td>
+                    <td>
+                      <span className="badge role">{roleLabels[user.role]}</span>
+                      {user.teacher_requested && <> <span className="badge warning" title="Se registró como profesor; cambia su rol para aprobarlo">Solicita profesor</span></>}
+                    </td>
                     <td><span className={`badge ${user.is_active ? 'success' : ''}`}>{user.is_active ? 'Activa' : 'Inactiva'}</span></td>
                     <td>{user.active_sessions}</td>
                     <td><time dateTime={user.created_at}>{dateTime.format(new Date(user.created_at))}</time></td>

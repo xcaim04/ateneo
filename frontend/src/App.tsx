@@ -447,6 +447,7 @@ function CookieNotice() {
 }
 
 function Login({ expired, onLogin }: { expired: boolean; onLogin: (user: User) => void }) {
+  const [signup, setSignup] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const errorRef = useRef<HTMLParagraphElement>(null)
@@ -457,25 +458,29 @@ function Login({ expired, onLogin }: { expired: boolean; onLogin: (user: User) =
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const data = new FormData(event.currentTarget)
+    const data = Object.fromEntries(new FormData(event.currentTarget))
     setPending(true)
     setError(null)
     try {
-      const result = await api<TokenResponse>('/auth/login', {
+      const result = await api<TokenResponse>(signup ? '/auth/register' : '/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: data.get('email'), password: data.get('password') }),
+        body: JSON.stringify(data),
       })
       setToken(result.access_token)
       onLogin(result.user)
     } catch (err) {
       setPending(false)
+      if (err instanceof ApiError && (err.status === 409 || err.status === 429)) setError(err.message)
+      else if (signup && err instanceof ApiError && err.status === 422) setError('Revisa los datos: correo válido y contraseña de al menos 8 caracteres.')
       // Mensaje genérico: no distingue correo inexistente de contraseña errónea.
-      setError(err instanceof ApiError && (err.status === 401 || err.status === 422)
-        ? 'Correo o contraseña incorrectos.'
-        : err instanceof ApiError && err.status === 429
-          ? err.message
-          : 'No se pudo iniciar sesión. Inténtalo de nuevo más tarde.')
+      else if (err instanceof ApiError && (err.status === 401 || err.status === 422)) setError('Correo o contraseña incorrectos.')
+      else setError(signup ? 'No se pudo crear la cuenta. Inténtalo de nuevo más tarde.' : 'No se pudo iniciar sesión. Inténtalo de nuevo más tarde.')
     }
+  }
+
+  function toggle() {
+    setSignup(!signup)
+    setError(null)
   }
 
   const describedBy = error ? 'login-error' : undefined
@@ -489,20 +494,41 @@ function Login({ expired, onLogin }: { expired: boolean; onLogin: (user: User) =
         <p className="intro">Un espacio para consultar, comprender y practicar.</p>
       </div>
       <div className="login-card">
-        <h2>Iniciar sesión</h2>
-        {expired && <p className="status error" role="alert">Tu sesión ha caducado. Vuelve a entrar para continuar.</p>}
-        <form onSubmit={submit}>
+        <h2>{signup ? 'Crear cuenta' : 'Iniciar sesión'}</h2>
+        {expired && !signup && <p className="status error" role="alert">Tu sesión ha caducado. Vuelve a entrar para continuar.</p>}
+        <form onSubmit={submit} key={signup ? 'signup' : 'login'}>
+          {signup && (
+            <label>
+              Nombre completo
+              <input name="full_name" autoComplete="name" required maxLength={200} />
+            </label>
+          )}
           <label>
             Correo electrónico
             <input name="email" type="email" autoComplete="username" required maxLength={320} aria-invalid={!!error} aria-describedby={describedBy} />
           </label>
           <label>
             Contraseña
-            <input name="password" type="password" autoComplete="current-password" required maxLength={200} aria-invalid={!!error} aria-describedby={describedBy} />
+            <input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} required minLength={signup ? 8 : undefined} maxLength={200} aria-invalid={!!error} aria-describedby={describedBy} />
           </label>
+          {signup && (
+            <label>
+              Soy
+              <select name="role" defaultValue="student">
+                <option value="student">Estudiante</option>
+                <option value="teacher">Profesor (requiere aprobación)</option>
+              </select>
+            </label>
+          )}
           {error && <p id="login-error" className="status error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
-          <button type="submit" disabled={pending}>{pending ? 'Entrando…' : 'Entrar'}</button>
+          <button type="submit" disabled={pending}>
+            {signup ? (pending ? 'Creando…' : 'Crear cuenta') : (pending ? 'Entrando…' : 'Entrar')}
+          </button>
         </form>
+        <p>
+          {signup ? '¿Ya tienes cuenta? ' : '¿No tienes cuenta? '}
+          <button type="button" className="link" onClick={toggle}>{signup ? 'Inicia sesión' : 'Regístrate'}</button>
+        </p>
         <footer>
           <HealthStatus />
         </footer>
@@ -527,6 +553,7 @@ function Layout({ user, allowed, onLogout }: { user: User; allowed: typeof scree
           <span className="avatar" aria-hidden="true">{user.full_name.trim().charAt(0).toUpperCase()}</span>
           <span className="session-name">{user.full_name}</span>
           <span className="badge role">{roleLabels[user.role]}</span>
+          {user.teacher_requested && <span className="badge" title="Un administrador debe aprobar tu cuenta de profesor">Profesor pendiente</span>}
           <button type="button" className="secondary small" onClick={onLogout}>
             <Icon><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4m-5-3 5-5-5-5m5 5H3" /></Icon>
             <span className="label">Cerrar sesión</span>

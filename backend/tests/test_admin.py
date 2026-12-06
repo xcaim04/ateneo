@@ -206,6 +206,7 @@ def test_create_user(client, caplog):
         "full_name": "Nueva",
         "role": "teacher",
         "is_active": True,
+        "teacher_requested": False,
         "created_at": None,
         "active_sessions": 0,
     }
@@ -248,11 +249,15 @@ def test_patch_user_rules(client, factory):
     assert client.patch(f"{ADMIN}/users/9999", json={}, headers=admin).status_code == 404
 
     student = user_id(factory, Role.STUDENT)
+    with factory() as db:
+        db.get(User, student).teacher_requested = True
+        db.commit()
     response = client.patch(
         f"{ADMIN}/users/{student}", json={"full_name": "Alumna", "role": "teacher"}, headers=admin
     )
     assert response.status_code == 200
     assert response.json()["full_name"] == "Alumna" and response.json()["role"] == "teacher"
+    assert response.json()["teacher_requested"] is False  # aprobar resuelve la solicitud
 
     student_token = client.headers_for[Role.STUDENT]
     assert client.get("/api/v1/auth/me", headers=student_token).status_code == 200

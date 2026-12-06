@@ -92,6 +92,7 @@ def test_login_me_logout(client):
         "email": "student@ateneo.cu",
         "full_name": "student",
         "role": "student",
+        "teacher_requested": False,
     }
     bearer = {"Authorization": f"Bearer {body['access_token']}"}
     assert client.get("/api/v1/auth/me", headers=bearer).json() == body["user"]
@@ -329,3 +330,21 @@ def test_scrypt_runs_at_most_four_hashes_at_once(monkeypatch):
     for thread in threads:
         thread.join()
     assert peak == 4
+
+
+@pytest.mark.parametrize("role", ["student", "teacher"])
+def test_register_creates_account_and_logs_in(client, role):
+    body = {"email": "Nuevo@Ateneo.cu", "full_name": "Nuevo", "password": PASSWORD, "role": role}
+    response = client.post("/api/v1/auth/register", json=body)
+    assert response.status_code == 201
+    token = response.json()["access_token"]
+    me = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    # Registrarse como profesor deja una solicitud; el rol real sigue siendo estudiante.
+    assert me.json()["email"] == "nuevo@ateneo.cu" and me.json()["role"] == "student"
+    assert me.json()["teacher_requested"] == (role == "teacher")
+    assert client.post("/api/v1/auth/register", json=body).status_code == 409
+
+
+def test_register_cannot_create_admin(client):
+    body = {"email": "x@ateneo.cu", "full_name": "X", "password": PASSWORD, "role": "admin"}
+    assert client.post("/api/v1/auth/register", json=body).status_code == 422

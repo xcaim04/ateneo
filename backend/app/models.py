@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    false,
     func,
     true,
 )
@@ -124,6 +125,8 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[Role] = mapped_column(enum_type(Role, "user_role"))
     is_active: Mapped[bool] = mapped_column(server_default=true())
+    # Se registró como profesor: sigue siendo estudiante hasta que un admin le cambie el rol.
+    teacher_requested: Mapped[bool] = mapped_column(server_default=false())
     created_at: Mapped[datetime] = created_at()
 
 

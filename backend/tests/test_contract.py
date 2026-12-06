@@ -15,6 +15,7 @@ from app.schemas import AnswerOut, CitationOut, FeedbackRequest, IngestionReport
 
 CONTRACT = {
     ("post", "/api/v1/auth/login"),
+    ("post", "/api/v1/auth/register"),
     ("post", "/api/v1/auth/logout"),
     ("get", "/api/v1/auth/me"),
     ("post", "/api/v1/queries"),
