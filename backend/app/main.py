@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
-from app import admin, api, logs
+from app import admin, api, corpus, logs
 
 logs.setup()
 app = FastAPI(title="IustitIA API", version="0.1.0")
@@ -41,6 +41,21 @@ def validation_error(request: Request, exc: RequestValidationError) -> JSONRespo
 
 
 @app.middleware("http")
+async def upload_limit(request: Request, call_next):
+    """Corta subidas de PDF grandes antes de leer el cuerpo: FastAPI lee el formulario entero
+    (a disco) antes de comprobar la sesión, y en Render no hay Nginx que limite el tamaño."""
+    if request.method in ("POST", "PUT") and request.url.path.startswith("/api/v1/documents"):
+        length = request.headers.get("content-length", "")
+        if not length.isdigit():  # sin longitud (chunked) no se puede acotar antes de leer
+            return http_error(request, HTTPException(411, "Falta la cabecera Content-Length."))
+        # Margen de 1 MB para los campos del formulario: el 413 exacto lo da corpus.read_pdf.
+        if int(length) > corpus.max_upload_bytes() + 2**20:
+            message = f"El PDF supera el límite de {corpus.max_upload_bytes() // 2**20} MB."
+            return http_error(request, HTTPException(413, message))
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def log_requests(request: Request, call_next):
     def internal_error(request_id: str) -> JSONResponse:
         details = {"request_id": request_id}
@@ -54,6 +69,6 @@ class HealthResponse(BaseModel):
 
 
 @app.get("/api/v1/health", response_model=HealthResponse, tags=["health"])
-def health() -> HealthResponse:
+async def health() -> HealthResponse:
     """Indica que la API responde; no comprueba corpus, base de datos ni IA."""
     return HealthResponse(status="ok")

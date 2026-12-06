@@ -33,8 +33,8 @@ def max_upload_bytes() -> int:
 def read_pdf(file: UploadFile) -> bytes:
     """Bytes del PDF subido; 413 si supera el límite y 422 si no es un PDF."""
     limit = max_upload_bytes()
-    # shortcut: Starlette ya recibió el cuerpo entero; el límite de red lo pone el proxy
-    # (client_max_body_size en Nginx). Pasar a subida en streaming si se aceptan PDFs grandes.
+    # shortcut: Starlette ya recibió el cuerpo entero; lo acotan Nginx (client_max_body_size) y,
+    # sin proxy, el Content-Length en app.main.upload_limit. Streaming si se aceptan PDFs grandes.
     data = file.file.read(limit + 1)
     if len(data) > limit:
         raise HTTPException(

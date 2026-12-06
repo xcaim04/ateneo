@@ -155,3 +155,65 @@ def test_history_deletes_cover_exams(client, db):
     assert client.delete("/api/v1/history", headers=student).status_code == 204
     db.expire_all()
     assert db.scalar(select(Exam.id)) is None and db.scalar(select(ExamQuestion.id)) is None
+
+
+def fill_ai_slots() -> int:
+    taken = 0
+    while auth.AI_SLOTS.acquire(blocking=False):
+        taken += 1
+    return taken
+
+
+def free_ai_slots(taken: int) -> None:
+    for _ in range(taken):
+        auth.AI_SLOTS.release()
+
+
+def test_ai_calls_beyond_the_cap_get_503_without_spending_quota(client):
+    student = client.headers_for[Role.STUDENT]
+    taken = fill_ai_slots()
+    try:
+        busy = client.post("/api/v1/queries", json={"question": QUESTION}, headers=student)
+        assert busy.status_code == 503
+        assert busy.json()["error"]["code"] == "service_unavailable"
+        assert busy.headers["Retry-After"] == "30"
+        assert not auth.ai_limiter.hits  # el 503 no gasta la cuota del usuario
+        assert client.get("/api/v1/health").status_code == 200
+    finally:
+        free_ai_slots(taken)
+    again = client.post("/api/v1/queries", json={"question": QUESTION}, headers=student)
+    assert again.status_code == 201
+    assert fill_ai_slots() == taken  # la petición devolvió su hueco
+    free_ai_slots(taken)
+
+
+def test_exam_without_ai_slot_fails_instead_of_waiting(client, db, monkeypatch):
+    from app.api import run_exam
+
+    jobs = []
+    monkeypatch.setattr("app.api.run_exam", lambda *args: jobs.append(args))
+    body = {"year": 1, "subject": "Civil", "question_count": 4, "difficulty": "easy"}
+    exam_id = client.post(
+        "/api/v1/exams", headers=client.headers_for[Role.STUDENT], json=body
+    ).json()["id"]
+    taken = fill_ai_slots()
+    try:
+        run_exam(*jobs[0])
+    finally:
+        free_ai_slots(taken)
+    exam = client.get(f"/api/v1/exams/{exam_id}", headers=client.headers_for[Role.STUDENT]).json()
+    assert exam["status"] == "failed" and "muchas peticiones" in exam["error"]
+    run_exam(*jobs[0])  # con hueco libre se genera y lo devuelve
+    assert fill_ai_slots() == taken
+    free_ai_slots(taken)
+
+
+def test_large_or_unsized_upload_is_rejected_before_reading_or_auth(client, monkeypatch):
+    monkeypatch.setenv("ATENEO_MAX_UPLOAD_MB", "1")
+    big = client.post("/api/v1/documents", content=b"x" * (3 * 2**20))  # sin sesión
+    assert big.status_code == 413
+    assert big.json()["error"]["code"] == "request_entity_too_large"
+    unsized = client.put("/api/v1/documents/doc", content=iter([b"x"]))  # chunked
+    assert unsized.status_code == 411
+    # Sin límite que aplicar, la petición sigue y la sesión decide (401).
+    assert client.post("/api/v1/documents", content=b"x").status_code == 401

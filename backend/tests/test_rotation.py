@@ -55,13 +55,25 @@ def test_gives_up_after_one_attempt_per_key(monkeypatch):
     assert error.value.code == 504 and len(used) == 3
 
 
-def test_single_key_retries_once(monkeypatch):
+@pytest.mark.parametrize("code", [401, 402, 403, 429])
+def test_single_key_does_not_retry_what_would_fail_again(monkeypatch, code):
     monkeypatch.delenv("ATENEO_LLM_API_KEYS")
     monkeypatch.setenv("ATENEO_LLM_API_KEY", "unica")
     used = []
-    monkeypatch.setattr(answer.urllib.request, "urlopen", fake_urlopen([429, "ok"], used))
-    assert answer.PROVIDERS["openai"]("s", "u") == "respuesta"
-    assert used == ["unica", "unica"]
+    monkeypatch.setattr(answer.urllib.request, "urlopen", fake_urlopen([code, "ok"], used))
+    with pytest.raises(HTTPError) as error:
+        answer.PROVIDERS["openai"]("s", "u")
+    assert error.value.code == code and used == ["unica"]
+
+
+def test_single_key_retries_5xx_and_network_once(monkeypatch):
+    monkeypatch.delenv("ATENEO_LLM_API_KEYS")
+    monkeypatch.setenv("ATENEO_LLM_API_KEY", "unica")
+    used = []
+    for outcome in (503, ConnectionResetError()):
+        monkeypatch.setattr(answer.urllib.request, "urlopen", fake_urlopen([outcome, "ok"], used))
+        assert answer.PROVIDERS["openai"]("s", "u") == "respuesta"
+    assert used == ["unica"] * 4
 
 
 def test_client_errors_are_not_retried(monkeypatch):

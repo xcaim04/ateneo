@@ -26,8 +26,10 @@ from sqlalchemy.orm import Session, selectinload
 
 from app import citations, corpus, exam_pdf, exams, generation, query
 from app.auth import (
+    AI_SLOTS,
     TOKEN_TTL,
     ai_quota,
+    ai_slot,
     authenticate,
     client_ip,
     create_session,
@@ -37,6 +39,7 @@ from app.auth import (
     login_limiter,
     require_roles,
     revoke_session,
+    take_ai_slot,
 )
 from app.db import get_db
 from app.models import (
@@ -117,7 +120,9 @@ public = APIRouter(prefix="/api/v1", responses=ERRORS)
 router = APIRouter(prefix="/api/v1", responses=ERRORS, dependencies=[Depends(current_user)])
 
 STUDY = [Depends(require_roles(Role.STUDENT, Role.TEACHER))]
-AI = [*STUDY, Depends(ai_quota)]  # endpoints que llaman al LLM
+# Endpoints que llaman al LLM: el hueco va antes que la cuota para que un 503 no la gaste.
+AI = [*STUDY, Depends(ai_slot), Depends(ai_quota)]
+EXAM = [*STUDY, Depends(ai_quota)]  # el examen toma su hueco en segundo plano (run_exam)
 CORPUS = [Depends(require_roles(Role.TEACHER, Role.ADMIN))]
 
 
@@ -133,7 +138,7 @@ CORPUS = [Depends(require_roles(Role.TEACHER, Role.ADMIN))]
 def login(body: LoginRequest, request: Request, db: Annotated[Session, Depends(get_db)]):
     """Todos los roles. Credenciales inválidas o usuario inactivo: 401. Demasiados fallos: 429."""
     ip = client_ip(request)
-    wait = login_limiter.retry_after(body.email, ip)
+    wait = login_limiter.attempt(body.email, ip)
     if wait:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -141,8 +146,7 @@ def login(body: LoginRequest, request: Request, db: Annotated[Session, Depends(g
             headers={"Retry-After": str(wait)},
         )
     user = authenticate(db, body.email, body.password)
-    if user is None:
-        login_limiter.fail(body.email, ip)
+    if user is None:  # el intento ya se contó en `attempt`
         # Mismo mensaje para correo inexistente, contraseña errónea o usuario inactivo.
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Correo o contraseña incorrectos.")
     login_limiter.succeed(body.email, ip)
@@ -163,7 +167,8 @@ def login(body: LoginRequest, request: Request, db: Annotated[Session, Depends(g
 def register(body: RegisterRequest, request: Request, db: Annotated[Session, Depends(get_db)]):
     """Alta como estudiante con sesión; `teacher` deja pendiente la solicitud de profesor."""
     ip = client_ip(request)
-    wait = login_limiter.retry_after(body.email, ip)
+    # Cada alta cuenta como intento y no se devuelve: limita altas por IP y el sondeo de correos.
+    wait = login_limiter.attempt(body.email, ip)
     if wait:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -174,7 +179,6 @@ def register(body: RegisterRequest, request: Request, db: Annotated[Session, Dep
         user = create_user(db, body.email, body.full_name, body.password, Role.STUDENT)
     except IntegrityError as error:
         db.rollback()
-        login_limiter.fail(body.email, ip)  # frena el sondeo de correos registrados
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Ya existe una cuenta con ese correo."
         ) from error
@@ -769,6 +773,22 @@ STALE_EXAM = timedelta(minutes=10)  # más allá, el proceso que lo generaba se 
 
 def run_exam(bind, exam_id: int, provider: str, kinds: list[str], passages: list[dict]) -> None:
     """Segundo plano: genera las preguntas con su propia sesión y deja el examen ready o failed."""
+    try:
+        take_ai_slot()
+    except HTTPException as exc:
+        with Session(bind) as db:
+            exam = db.get(Exam, exam_id)
+            if exam is not None:
+                exam.status, exam.error = "failed", exc.detail
+                db.commit()
+        return
+    try:
+        build_exam(bind, exam_id, provider, kinds, passages)
+    finally:
+        AI_SLOTS.release()
+
+
+def build_exam(bind, exam_id: int, provider: str, kinds: list[str], passages: list[dict]) -> None:
     with Session(bind) as db:
         exam = db.get(Exam, exam_id)
         if exam is None:  # borrado mientras se generaba
@@ -812,7 +832,7 @@ def expire_stale(db: Session, rows: list[Exam]) -> None:
     "/exams",
     response_model=ExamOut,
     status_code=202,
-    dependencies=AI,
+    dependencies=EXAM,
     tags=["examenes"],
 )
 def create_exam(

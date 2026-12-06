@@ -19,6 +19,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from typing import Annotated
@@ -45,6 +46,9 @@ LOGIN_WINDOW_SECONDS = int(os.environ.get("ATENEO_LOGIN_WINDOW_SECONDS", 900))
 # Peticiones por usuario a los endpoints que llaman al LLM (cuota del proveedor), ventana móvil.
 AI_MAX_REQUESTS = int(os.environ.get("ATENEO_AI_MAX_REQUESTS", 20))
 AI_WINDOW_SECONDS = int(os.environ.get("ATENEO_AI_WINDOW_SECONDS", 600))
+# Llamadas al LLM en curso: cada una ocupa uno de los 40 hilos de la API hasta 100 s; el resto
+# queda para login, /health y lecturas. Sin hueco se responde 503 al momento, sin esperar.
+AI_SLOTS = threading.BoundedSemaphore(int(os.environ.get("ATENEO_AI_MAX_CONCURRENT", 16)))
 # Proxies propios delante de la API que añaden su entrada a X-Forwarded-For. 0: no se confía en la
 # cabecera (un cliente puede inventarla) y se usa la IP de la conexión.
 TRUSTED_PROXY_HOPS = int(os.environ.get("ATENEO_TRUSTED_PROXY_HOPS", 0))
@@ -112,7 +116,7 @@ def client_ip(request: Request) -> str:
 
 
 class LoginLimiter:
-    """Cuenta logins fallidos por (correo normalizado, IP) y por IP en ventanas fijas."""
+    """Cuenta intentos de login por (correo normalizado, IP) y por IP en ventanas fijas."""
 
     # shortcut: memoria del proceso (se pierde al reiniciar y no se comparte entre procesos ni
     # réplicas); pasar a la base o a Redis si la API corre con varios workers o instancias.
@@ -131,18 +135,10 @@ class LoginLimiter:
         start, count = self.failures.get(key, (now, 0))
         return (start, count) if now - start < LOGIN_WINDOW_SECONDS else (now, 0)
 
-    def retry_after(self, email: str, ip: str) -> int:
-        """Segundos hasta poder reintentar; 0 si no hay bloqueo."""
-        now = self.clock()
-        waits = [
-            LOGIN_WINDOW_SECONDS - (now - start)
-            for key, limit in self._keys(email, ip).items()
-            for start, count in [self._current(key, now)]
-            if count >= limit
-        ]
-        return math.ceil(max(waits, default=0))
-
-    def fail(self, email: str, ip: str) -> None:
+    def attempt(self, email: str, ip: str) -> int:
+        """Cuenta el intento antes de verificar la contraseña; devuelve 0, o los segundos de
+        espera sin contarlo. Comprobar y contar a la vez impide que N intentos en paralelo
+        vean todos el contador bajo el límite."""
         now = self.clock()
         with self._lock:
             if len(self.failures) > 10_000:  # acota la memoria ante muchos correos distintos
@@ -151,13 +147,25 @@ class LoginLimiter:
                     for key, value in self.failures.items()
                     if now - value[0] < LOGIN_WINDOW_SECONDS
                 }
-            for key in self._keys(email, ip):
-                start, count = self._current(key, now)
+            limits = self._keys(email, ip)
+            current = {key: self._current(key, now) for key in limits}
+            waits = [
+                LOGIN_WINDOW_SECONDS - (now - start)
+                for key, (start, count) in current.items()
+                if count >= limits[key]
+            ]
+            if waits:
+                return math.ceil(max(waits))
+            for key, (start, count) in current.items():
                 self.failures[key] = (start, count + 1)
+            return 0
 
     def succeed(self, email: str, ip: str) -> None:
+        """Login correcto: limpia el par (correo, IP) y devuelve el intento a la IP."""
         with self._lock:
             self.failures.pop(f"email:{email.strip().lower()}|{ip}", None)
+            if (entry := self.failures.get(f"ip:{ip}")) and entry[1]:
+                self.failures[f"ip:{ip}"] = (entry[0], entry[1] - 1)
 
 
 login_limiter = LoginLimiter()
@@ -246,6 +254,25 @@ def ai_quota(user: Annotated[User, Depends(current_user)]) -> None:
             f"Demasiadas peticiones al asistente. Reintente en {math.ceil(wait / 60)} min.",
             headers={"Retry-After": str(wait)},
         )
+
+
+def take_ai_slot() -> None:
+    """Reserva un hueco para llamar al LLM; 503 con Retry-After si están todos ocupados."""
+    if not AI_SLOTS.acquire(blocking=False):
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "El asistente está atendiendo muchas peticiones. Inténtelo en un minuto.",
+            headers={"Retry-After": "30"},
+        )
+
+
+def ai_slot() -> Iterator[None]:
+    """Dependencia: mantiene el hueco mientras dura la petición."""
+    take_ai_slot()
+    try:
+        yield
+    finally:
+        AI_SLOTS.release()
 
 
 def require_roles(*roles: Role):

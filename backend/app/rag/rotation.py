@@ -2,6 +2,8 @@
 
 Ante 401/402/403 (clave revocada o sin saldo), 429, 5xx o fallo de red se reintenta con la
 clave siguiente; tras `max(claves, 2)` intentos se relanza el último error (la API responde 503).
+Con una sola clave, 401/402/403/429 no se reintentan: la misma clave volvería a fallar, y en
+OpenRouter las peticiones fallidas también gastan la cuota diaria.
 Tras un timeout no se reintenta: otro intento superaría los 120 s de Nginx.
 Las claves nunca se registran: solo su posición en la lista.
 """
@@ -53,7 +55,10 @@ def rotating(call, prefix: str):
                 result = call(*args, key=keys[index], **kwargs)
             except (URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
                 _next[prefix] = index + 1
-                if not transient(error) or timed_out(error) or attempt == attempts - 1:
+                # Con una sola clave, un 4xx (revocada, sin saldo, límite) se repetiría igual.
+                same_key_4xx = len(keys) == 1 and isinstance(error, HTTPError) and error.code < 500
+                last = attempt == attempts - 1
+                if not transient(error) or timed_out(error) or last or same_key_4xx:
                     if isinstance(error, http.client.HTTPException):
                         # No es OSError: se traduce para que la API responda 503 y no 500.
                         raise URLError(f"{type(error).__name__}") from error
